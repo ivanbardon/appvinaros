@@ -342,6 +342,5 @@ Consideraciones:
 Notas de implementación:
 - Validar `idToken` con `admin.auth().verifyIdToken(idToken)` en server-side y comprobar `uid` contra `ownerId`.
 - Para crear/editar medios, usar `POST /api/uploads/sign` para obtener signed URLs y luego guardar metadatos en `ads.media`.
-- Slot de aprobación (`status`) puede integrarse con un workflow administrativo (notificaciones y revisión manual).
-
+- Slot de aprobación (`status`) puede integrarse con un workflow administrativo (notificaciones y revisión manual)
 
