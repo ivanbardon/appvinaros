@@ -1,0 +1,347 @@
+Especificación inicial - Webapp Next.js + Tailwind + Firebase
+
+1. Tecnologías (propuesta)
+- Frontend: Next.js (App Router elegido)
+- Estilos: Tailwind CSS
+- Estilos: Tailwind CSS (elegido)
+- Lenguaje: JavaScript (elegido)
+- Autenticación: Firebase Authentication (Google, Email/Password, OAuth genérico)
+- Base de datos: Firebase Firestore (elegido)
+- Almacenamiento de archivos: Firebase Storage
+- Lógica serverless: Firebase Cloud Functions (o Cloud Run) - decidir uso
+- Hosting / despliegue: Vercel (elegido)
+- CI/CD: GitHub Actions / Vercel Deploy
+- Herramientas de calidad: ESLint, Prettier, Husky (opcional)
+
+2. Características (borrador)
+- Registro / inicio de sesión de usuarios
+- Gestión de perfiles de usuario
+- CRUD principal sobre recursos (a definir: productos, posts, etc.)
+- Subida y visualización de archivos (imágenes, PDFs)
+- Roles y permisos (usuario / admin)
+- Buscador y filtros en listas
+- Notificaciones en tiempo real (opcional)
+- Analíticas básicas (Google Analytics / Firebase Analytics)
+
+3. Funciones / Flujo de usuario (borrador)
+- Página de inicio: vista general y navegación
+- Página de autenticación: login / signup / reset password
+- Dashboard: vista protegida para usuarios autenticados
+- CRUD recursos: crear, editar, borrar, listar
+- Panel de administración: gestión de usuarios y contenidos
+- Integración con pagos (opcional) para compras/subscripciones
+
+4. Decisiones de arquitectura (preguntas clave)
+- ¿TypeScript o JavaScript?
+- ¿Next.js App Router (app/) o Pages Router (pages/)? -> App Router (elegido)
+- ¿Modo de renderizado principal?: SSR, SSG, ISR o CSR?
+- ¿Firestore o Realtime Database para datos principales? -> Firestore (elegido)
+- ¿Usaremos Firebase Auth con proveedores (Google, email/password, OAuth)?
+- ¿Usaremos Firebase Auth con proveedores (Google, email/password, OAuth)? -> Google, Email/Password, OAuth genérico (elegidos)
+
+
+- ¿Necesitamos Firebase Cloud Functions para lógica server-side?
+- ¿Dónde se alojará la web: Vercel o Firebase Hosting? -> Vercel (elegido)
+- ¿Usaremos Storage para archivos grandes y CDN?
+- ¿Requerimos roles y reglas de seguridad estrictas en Firestore?
+- ¿Internacionalización (i18n) requerida?
+
+5. Notas y próximos pasos
+- Responde las preguntas de la sección 4 una por una. Empezar por la 1.
+- Tras cada respuesta, actualizaré este archivo con la decisión y ajustaré tecnologías/funciones.
+
+6. Recomendaciones sobre renderizado y componentes
+- Enfoque: Híbrido. Usar SSG/ISR para páginas estáticas públicas, SSR para dashboards y vistas personalizadas, y Client Components para interacción.
+- App Router: aprovechar Server Components por defecto y marcar con `use client` solo los componentes que necesiten estado/efectos.
+- ISR: usar `fetch` con `{ next: { revalidate: N } }` en rutas que requieran datos actualizables periódicamente (catálogos, landing).
+- Datos en tiempo real: usar Firestore `onSnapshot` solo en vistas que necesiten actualizaciones instantáneas (chat, monitorización); para otras vistas, preferir fetch + ISR/SSR.
+- Caché y cliente: usar `SWR` o `React Query` para caché, revalidación y actualizaciones optimistas en componentes dinámicos.
+- Imágenes y medios: Firebase Storage + CDN; usar `next/image` cuando sea posible para optimización automática.
+- Lógica sensible: ejecutar validaciones y comprobaciones críticas en server-side (Cloud Functions o endpoints server) y aplicar reglas de seguridad de Firestore.
+- Minimizar JS enviado: preferir Server Components y dividir bundles; evitar renderizar componentes cliente innecesarios.
+
+7. Implementación: OAuth genérico (pasos y ejemplo)
+- Resumen del flujo:
+	1. El usuario hace click en "Iniciar sesión con [Proveedor]" y es redirigido al endpoint de autorización del proveedor con `client_id`, `redirect_uri` y `scope`.
+	2. El proveedor redirige de vuelta al `redirect_uri` (p. ej. una Cloud Function HTTPS) con un `code`.
+	3. La Cloud Function intercambia el `code` por un `access_token` (y opcionalmente `id_token`) en el endpoint de token del proveedor.
+	4. Con el `access_token`, la Cloud Function obtiene el perfil del usuario desde el endpoint de usuario del proveedor.
+	5. La Cloud Function crea o actualiza un usuario en Firebase Auth (usando `uid` mapeado al proveedor) y genera un Firebase Custom Token con `admin.auth().createCustomToken(uid)`.
+	6. La Cloud Function redirige de nuevo al cliente con el `customToken` (o lo devuelve en JSON). El cliente llama `signInWithCustomToken(customToken)`.
+
+- Parámetros y variables de entorno necesarias:
+	- `CLIENT_ID`, `CLIENT_SECRET` (del proveedor)
+	- `PROVIDER_TOKEN_URL`, `PROVIDER_USERINFO_URL`, `PROVIDER_AUTH_URL`
+	- `REDIRECT_URI` (debe apuntar a la Cloud Function / endpoint)
+	- `CLIENT_APP_URL` (para redirección final al frontend)
+
+- Consideraciones de seguridad:
+	- Guardar `CLIENT_SECRET` en variables de entorno seguras (Secret Manager o env vars en Firebase).
+	- Usar HTTPS y validar `state` para prevenir CSRF.
+	- No exponer `CLIENT_SECRET` en el cliente.
+
+- Ejemplo mínimo (Cloud Function en Node.js) — intercambia `code`, crea Custom Token y redirige:
+
+	```js
+	const functions = require('firebase-functions');
+	const admin = require('firebase-admin');
+	const fetch = require('node-fetch');
+
+	admin.initializeApp();
+
+	exports.oauthCallback = functions.https.onRequest(async (req, res) => {
+		try {
+			const code = req.query.code;
+			if (!code) return res.status(400).send('Missing code');
+
+			// Intercambiar code por access_token
+			const tokenResp = await fetch(process.env.PROVIDER_TOKEN_URL, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+				body: new URLSearchParams({
+					client_id: process.env.CLIENT_ID,
+					client_secret: process.env.CLIENT_SECRET,
+					code,
+					redirect_uri: process.env.REDIRECT_URI,
+					grant_type: 'authorization_code'
+				})
+			});
+			const tokenJson = await tokenResp.json();
+			const accessToken = tokenJson.access_token;
+
+			// Obtener perfil de usuario
+			const profileResp = await fetch(process.env.PROVIDER_USERINFO_URL, {
+				headers: { Authorization: `Bearer ${accessToken}` }
+			});
+			const profile = await profileResp.json();
+
+			// Mapear a un uid consistente
+			const uid = `provider:${profile.id}`;
+
+			// Crear o actualizar usuario en Firebase Auth
+			try {
+				await admin.auth().updateUser(uid, { displayName: profile.name });
+			} catch (err) {
+				if (err.code === 'auth/user-not-found') {
+					await admin.auth().createUser({ uid, displayName: profile.name });
+				} else throw err;
+			}
+
+			// Crear Custom Token
+			const customToken = await admin.auth().createCustomToken(uid);
+
+			// Redirigir al cliente con token (o devolver JSON)
+			res.redirect(`${process.env.CLIENT_APP_URL}/auth/callback?token=${customToken}`);
+		} catch (e) {
+			console.error(e);
+			res.status(500).send('OAuth error');
+		}
+	});
+	```
+
+- Cliente (frontend): en `auth/callback` leer `token` y llamar:
+
+	```js
+	import { getAuth, signInWithCustomToken } from 'firebase/auth';
+
+	const auth = getAuth();
+	const urlParams = new URLSearchParams(window.location.search);
+	const token = urlParams.get('token');
+	if (token) await signInWithCustomToken(auth, token);
+	// luego redirigir a dashboard
+	```
+
+- Notas operativas:
+	- Configurar `redirect_uri` en el panel del proveedor exactamente igual a la Cloud Function URL.
+	- Probar con un proveedor (Google) antes de generalizar a otros.
+	- Considerar usar Cloud Run si necesitas más control o middlewares.
+
+8. Firestore - Colecciones propuestas y modelo básico
+- `users` (metadatos de autenticación)
+	- docId: `uid`
+	- campos: `email`, `displayName`, `roles` (array), `createdAt`, `lastLogin`
+- `profiles` (datos de perfil públicos/editaros)
+	- docId: `uid` o slug
+	- campos: `bio`, `avatarUrl`, `links`, `location`, `preferences`
+- `posts` (o `items`/`products` según app)
+	- docId: auto
+	- campos: `title`, `content`, `ownerId`, `status`, `tags`, `createdAt`, `updatedAt`, `visibility`
+- `uploads` (metadatos de archivos en Storage)
+	- docId: auto
+	- campos: `ownerId`, `path`, `mimeType`, `size`, `createdAt`
+- `settings` (config global)
+	- docId: key
+	- campos: `value`
+- `notifications` (push/in-app)
+	- docId: auto
+	- campos: `userId`, `type`, `payload`, `read`, `createdAt`
+- `audit_logs` (opcional)
+	- registros de acciones administrativas o críticas
+
+Modelado y reglas:
+- Normaliza cuando necesites consultas indexadas (Firestore funciona mejor con colecciones planas).
+- Añade índices compuestos para consultas por `ownerId` + `createdAt` y filtros frecuentes.
+
+10. Esquemas detallados: `users`, `clients` y `ads` (anuncios temporales)
+- `users` (personas)
+	- docId: `uid`
+	- campos recomendados:
+		- `email` : string
+		- `displayName` : string
+		- `firstName` : string
+		- `lastName` : string
+		- `phone` : string (opcional)
+		- `roles` : array (p.ej. [`user`])
+		- `createdAt` : timestamp
+		- `lastLogin` : timestamp
+		- `profileRef` : referencia a `profiles/{uid}` (opcional)
+
+- `clients` (empresas)
+	- docId: auto o slug
+	- campos recomendados:
+		- `name` : string (nombre de la empresa)
+		- `contactEmail` : string
+		- `contactPhone` : string (opcional)
+		- `address` : objeto { street, city, zip, country } (opcional)
+		- `ownerId` : uid (usuario administrador de la empresa)
+		- `roles` : array (p.ej. [`client`, `sponsor`])
+		- `createdAt` : timestamp
+		- `website` : string (opcional)
+
+- `ads` (anuncios temporales)
+	- docId: auto
+	- campos recomendados:
+		- `title` : string
+		- `description` : string
+		- `media` : array de objetos { url, type, storagePath }
+		- `ownerType` : enum (`user` | `client`)
+		- `ownerId` : referencia (uid o clientId)
+		- `startAt` : timestamp
+		- `endAt` : timestamp
+		- `isActive` : boolean (cálculo: ahora entre startAt/endAt)
+		- `visibility` : enum (`public` | `private` | `unlisted`)
+		- `createdAt` : timestamp
+		- `updatedAt` : timestamp
+		- `status` : enum (`pending` | `approved` | `rejected` | `completed`)
+		- `metadata` : object (por ejemplo impresiones, clicks)
+
+Comportamiento y reglas sugeridas:
+- Un anuncio sólo es visible (`isActive: true`) si la fecha actual está entre `startAt` y `endAt` y `status` = `approved`.
+- Sólo `owner` (usuario o empresa) y `admin` pueden crear/editar/borrar su anuncio; operaciones deben validarse con Firebase Auth en server-side para evitar manipulación cliente.
+- Para caducidad automática, usar Cloud Scheduler + Cloud Function o lógica en lectura que calcule `isActive` en tiempo real.
+- Mantener `ads` en colección plana; si esperas millones, considerar particionado por fecha o owner.
+
+
+9. Endpoints / API (propuesta) — Next.js App Router + funciones server-side
+- Nota: autenticación en frontend con Firebase SDK; estos endpoints validan el token del cliente si realizan operaciones protegidas.
+- Autenticación
+	- `POST /api/auth/custom-token` (si usas custom tokens; opcional)
+- Usuarios y perfiles
+	- `GET /api/users/:uid` — obtener perfil público
+	- `PUT /api/users/:uid` — actualizar perfil (autenticado)
+	- `GET /api/me` — obtener datos del usuario autenticado (token)
+- CRUD recursos (ej. posts/products)
+	- `GET /api/posts` — listar (paginado, filtros)
+	- `POST /api/posts` — crear (autenticado)
+	- `GET /api/posts/:id` — leer
+	- `PUT /api/posts/:id` — actualizar (propietario o admin)
+	- `DELETE /api/posts/:id` — borrar (propietario o admin)
+- Uploads
+	- `POST /api/uploads/sign` — generar signed URL o token para subida a Firebase Storage (opcional)
+- Admin
+	- `GET /api/admin/users` — listar usuarios (admin)
+	- `POST /api/admin/roles` — asignar roles
+- Integraciones y webhooks
+	- `POST /api/webhook/:source` — recibir eventos externos
+- Búsqueda / filtros
+	- `GET /api/search?q=...` — búsqueda simple, puede delegar a client-side o a funciones server-side
+
+Consideraciones:
+- Validar `Authorization: Bearer <idToken>` usando el Admin SDK en endpoints server-side para operaciones protegidas.
+- Para operaciones de alta frecuencia o CPU-intensivas, usar Vercel Serverless Functions o delegar a Cloud Run/Firebase Functions según coste y latencia.
+
+10. Ejemplos: Endpoints `ads` (anuncios temporales) — requests / responses
+
+- Crear anuncio
+	- Endpoint: `POST /api/ads`
+	- Auth: `Authorization: Bearer <idToken>` (obligatorio)
+	- Body:
+		```json
+		{
+			"title": "Oferta de temporada",
+			"description": "Descuento 20% en productos X",
+			"media": [{"url":"https://.../img.jpg","type":"image/jpeg"}],
+			"ownerType": "client",
+			"ownerId": "client_abc",
+			"startAt": "2026-01-20T00:00:00Z",
+			"endAt": "2026-01-27T00:00:00Z",
+			"visibility": "public"
+		}
+		```
+	- Success (201):
+		```json
+		{
+			"id": "ad_123",
+			"title": "Oferta de temporada",
+			"status": "pending",
+			"createdAt": "2026-01-13T10:00:00Z"
+		}
+		```
+
+- Listar anuncios (paginado / filtrado)
+	- Endpoint: `GET /api/ads?page=1&limit=20&ownerId=client_abc&active=true`
+	- Auth: opcional (si `private` se requiere auth)
+	- Success (200):
+		```json
+		{
+			"data": [
+				{"id":"ad_123","title":"Oferta de temporada","ownerId":"client_abc","isActive":true},
+				{"id":"ad_122","title":"Promo flash","ownerId":"user_xyz","isActive":false}
+			],
+			"meta": {"page":1,"limit":20,"total":2}
+		}
+		```
+
+- Obtener anuncio
+	- Endpoint: `GET /api/ads/:id`
+	- Auth: opcional
+	- Success (200):
+		```json
+		{
+			"id":"ad_123",
+			"title":"Oferta de temporada",
+			"description":"Descuento 20%...",
+			"ownerId":"client_abc",
+			"startAt":"2026-01-20T00:00:00Z",
+			"endAt":"2026-01-27T00:00:00Z",
+			"isActive":true,
+			"status":"approved"
+		}
+		```
+
+- Actualizar anuncio
+	- Endpoint: `PUT /api/ads/:id`
+	- Auth: `Authorization: Bearer <idToken>` (propietario o admin)
+	- Body (parcial permitido):
+		```json
+		{ "title": "Oferta extendida", "endAt": "2026-02-01T00:00:00Z" }
+		```
+	- Success (200): devuelve el documento actualizado
+
+- Borrar anuncio
+	- Endpoint: `DELETE /api/ads/:id`
+	- Auth: `Authorization: Bearer <idToken>` (propietario o admin)
+	- Success (204): sin contenido
+
+- Errores comunes
+	- 401 Unauthorized: token faltante o inválido
+	- 403 Forbidden: usuario no es owner ni admin
+	- 404 Not Found: anuncio no existe
+	- 422 Unprocessable Entity: validación fallida (fechas, campos requeridos)
+
+Notas de implementación:
+- Validar `idToken` con `admin.auth().verifyIdToken(idToken)` en server-side y comprobar `uid` contra `ownerId`.
+- Para crear/editar medios, usar `POST /api/uploads/sign` para obtener signed URLs y luego guardar metadatos en `ads.media`.
+- Slot de aprobación (`status`) puede integrarse con un workflow administrativo (notificaciones y revisión manual).
+
+
